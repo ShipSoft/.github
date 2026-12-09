@@ -1,7 +1,10 @@
 # ShipSoft / .github
 
 Shared GitHub Actions reusable workflows and the organisation profile for
-the [ShipSoft](https://github.com/ShipSoft) GitHub organisation.
+the [ShipSoft](https://github.com/ShipSoft) GitHub organisation. The
+[CI & repository conventions](https://shipsoft.github.io/Documentation/dev-guide/ci-and-conventions/) and
+[CI workflows and secrets](https://shipsoft.github.io/Documentation/packaging/ci-and-secrets/) pages of the SHiP
+software documentation describe how the repositories use them.
 
 ## Reusable workflows
 

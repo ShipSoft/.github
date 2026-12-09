@@ -2,6 +2,8 @@
 
 Organisation to manage and develop all software used by the SHiP experiment.
 
+The [SHiP software documentation](https://shipsoft.github.io/Documentation/) covers installing, running and developing the software. If you are new to SHiP, start with the [onboarding page](https://shipsoft.github.io/Documentation/first-steps/).
+
 [FairShip](https://github.com/ShipSoft/FairShip) is the main offline software framework, which is used for full simulation, reconstruction and analysis.
 
 The software is built with [pixi](https://pixi.sh) against conda packages, most of them from conda-forge and the rest built from the recipes in [ship-conda-recipes](https://github.com/ShipSoft/ship-conda-recipes) and published to the [ship-experiment/stable channel](https://prefix.dev/channels/@ship-experiment/stable).
