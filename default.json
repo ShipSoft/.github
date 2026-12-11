@@ -4,6 +4,13 @@
   "schedule": ["every weekend"],
   "prConcurrentLimit": 5,
   "lockFileMaintenance": { "enabled": false },
+  "pixi": {
+    "lockFileMaintenance": {
+      "enabled": true,
+      "schedule": ["every weekend"],
+      "addLabels": ["pixi"]
+    }
+  },
   "customManagers": [
     {
       "customType": "regex",
@@ -23,7 +30,7 @@
       "versioning": "conda"
     },
     {
-      "description": "Never auto-bump the pinned Python interpreter; the lock workflow handles in-series patches",
+      "description": "Never auto-bump the pinned Python interpreter; pixi lock file maintenance picks up in-series patches",
       "matchManagers": ["pixi"],
       "matchPackageNames": ["python"],
       "enabled": false
