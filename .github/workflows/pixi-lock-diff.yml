@@ -1,0 +1,209 @@
+name: Pixi lock diff (reusable)
+
+# Comments a per-package table of the pixi.lock changes on a pull request.
+# Renovate's lock file maintenance PRs carry no such table; this restores the
+# one pixi-lock-update.yml used to put in its PR body.
+
+on:
+  workflow_call:
+    inputs:
+      all-authors:
+        description: >-
+          Comment on every same-repository PR that changes pixi.lock, not just
+          Renovate's.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  lock-diff:
+    # Fork PRs get a read-only token and could not comment.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (inputs.all-authors || github.event.pull_request.user.login == 'renovate[bot]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: pixi-lock-diff-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      # The default checkout is the PR's merge commit. Its first parent is the
+      # base branch, so HEAD^1..HEAD is exactly what merging the PR changes.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          run-install: false
+      - name: Write lock diff script
+        run: |
+          cat > "$RUNNER_TEMP/lockdiff.py" <<'PY'
+          """Diff two pixi.lock files into the JSON `pixi update --json` prints.
+
+          Usage: lockdiff.py BEFORE_LOCK AFTER_LOCK [MANIFEST] > diff.json
+          """
+
+          import json
+          import sys
+          import tomllib
+          from pathlib import Path
+          from urllib.parse import urlparse
+
+          import yaml
+
+          DEP_TABLES = {
+              "dependencies",
+              "pypi-dependencies",
+              "host-dependencies",
+              "build-dependencies",
+              "run-dependencies",
+          }
+
+
+          def dep_names(node) -> set[str]:
+              """Names in the dependency tables of a manifest or feature table."""
+              names: set[str] = set()
+              if not isinstance(node, dict):
+                  return names
+              for key, value in node.items():
+                  if key in DEP_TABLES and isinstance(value, dict):
+                      names.update(value)
+                  elif key == "target" and isinstance(value, dict):
+                      for target in value.values():
+                          names |= dep_names(target)
+              return names
+
+
+          def explicit_names(manifest: Path) -> dict[str, set[str]]:
+              """Map environment -> names declared by its features."""
+              if not manifest.is_file():
+                  return {}
+              data = tomllib.loads(manifest.read_text())
+              if manifest.name == "pyproject.toml":
+                  data = data.get("tool", {}).get("pixi", {})
+              default = dep_names(data)
+              features = {n: dep_names(f) for n, f in data.get("feature", {}).items()}
+              result = {"default": default}
+              for env_name, spec in data.get("environments", {}).items():
+                  if isinstance(spec, list):
+                      spec = {"features": spec}
+                  names = set() if spec.get("no-default-feature") else set(default)
+                  for feature in spec.get("features", []):
+                      names |= features.get(feature, set())
+                  result[env_name] = names
+              return result
+
+
+          def package_name(entry: dict) -> str:
+              if "name" in entry:
+                  return entry["name"]
+              filename = urlparse(entry["conda"]).path.rsplit("/", 1)[-1]
+              filename = filename.removesuffix(".conda").removesuffix(".tar.bz2")
+              return filename.rsplit("-", 2)[0]
+
+
+          def load(path: Path) -> dict:
+              """Map environment -> platform -> (kind, name) -> lock entry."""
+              lock = yaml.safe_load(path.read_text()) if path.is_file() else None
+              if not lock:
+                  return {}
+              by_url = {}
+              for entry in lock.get("packages", []):
+                  kind = "conda" if "conda" in entry else "pypi"
+                  by_url.setdefault((kind, entry[kind]), entry)
+              result: dict = {}
+              for env_name, env in (lock.get("environments") or {}).items():
+                  for platform, refs in (env.get("packages") or {}).items():
+                      pkgs = result.setdefault(env_name, {}).setdefault(platform, {})
+                      for ref in refs:
+                          kind = "conda" if "conda" in ref else "pypi"
+                          entry = by_url.get((kind, ref[kind]), {kind: ref[kind]})
+                          pkgs[(kind, package_name(entry))] = entry
+              return result
+
+
+          def main() -> None:
+              before = load(Path(sys.argv[1]))
+              after = load(Path(sys.argv[2]))
+              explicit = explicit_names(Path(sys.argv[3])) if len(sys.argv) > 3 else {}
+              out: dict = {"version": 1, "environment": {}}
+              for env_name in sorted(before.keys() | after.keys()):
+                  b_env, a_env = before.get(env_name, {}), after.get(env_name, {})
+                  for platform in sorted(b_env.keys() | a_env.keys()):
+                      b_pkgs, a_pkgs = b_env.get(platform, {}), a_env.get(platform, {})
+                      changes = []
+                      keys = sorted(b_pkgs.keys() | a_pkgs.keys(), key=lambda k: k[1])
+                      for kind, name in keys:
+                          b = b_pkgs.get((kind, name))
+                          a = a_pkgs.get((kind, name))
+                          # The same URL is the same artefact. Like pixi, ignore
+                          # metadata-only changes such as repodata patches.
+                          if b and a and b[kind] == a[kind]:
+                              continue
+                          change = {"name": name, "before": b, "after": a, "type": kind}
+                          if name in explicit.get(env_name, set()):
+                              change["explicit"] = True
+                          changes.append(change)
+                      if changes:
+                          out["environment"].setdefault(env_name, {})[platform] = changes
+              json.dump(out, sys.stdout, indent=2)
+
+
+          if __name__ == "__main__":
+              main()
+          PY
+      - name: Render lock diff
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -o pipefail
+          : > diff.md
+          mapfile -t locks < <(git diff --name-only HEAD^1 HEAD -- pixi.lock '**/pixi.lock')
+          for lock in "${locks[@]}"; do
+            dir=$(dirname "$lock")
+            manifest="$dir/pixi.toml"
+            [ -f "$manifest" ] || manifest="$dir/pyproject.toml"
+            git show "HEAD^1:$lock" > "$RUNNER_TEMP/before.lock" 2>/dev/null \
+              || : > "$RUNNER_TEMP/before.lock"
+            if [ "${#locks[@]}" -gt 1 ]; then
+              printf '\n## %s\n\n' "\`$lock\`" >> diff.md
+            fi
+            if pixi exec --spec python --spec pyyaml -- python -I "$RUNNER_TEMP/lockdiff.py" \
+                 "$RUNNER_TEMP/before.lock" "$lock" "$manifest" > "$RUNNER_TEMP/diff.json" \
+               && pixi exec pixi-diff-to-markdown < "$RUNNER_TEMP/diff.json" > "$RUNNER_TEMP/diff.md"; then
+              cat "$RUNNER_TEMP/diff.md" >> diff.md
+            else
+              echo "_Automated dependency diff unavailable for \`$lock\` (see the job log)._" >> diff.md
+            fi
+          done
+          cat diff.md >> "$GITHUB_STEP_SUMMARY"
+
+          # GitHub rejects comments over 65536 characters; past that, cut at a
+          # line boundary and point at the job summary.
+          limit=64000
+          {
+            echo '<!-- pixi-lock-diff -->'
+            if [ "$(wc -c < diff.md)" -le "$limit" ]; then
+              cat diff.md
+            else
+              head -c "$limit" diff.md | sed '$d'
+              printf '\n\n_Truncated. The [job summary](%s) has the full diff._\n' "$RUN_URL"
+            fi
+          } > comment.md
+      - name: Post or update comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          id=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- pixi-lock-diff -->"))) | .id' \
+            | head -n 1)
+          if [ -n "$id" ]; then
+            gh api --method PATCH "repos/$REPO/issues/comments/$id" -F body=@comment.md > /dev/null
+          else
+            gh api --method POST "repos/$REPO/issues/$PR/comments" -F body=@comment.md > /dev/null
+          fi
