@@ -12,7 +12,37 @@ All workflows live in [`.github/workflows/`](.github/workflows) and are
 invoked from caller workflows via `uses:
 ShipSoft/.github/.github/workflows/<workflow>.yml@main`.
 
-### `pixi-lock-update.yml`
+### `pixi-lock-diff.yml`
+
+Comments a per-package table of the `pixi.lock` changes on a pull request,
+rendered with `pixi-diff-to-markdown`. Renovate refreshes pixi lock files
+every weekend (see [Renovate preset](#renovate-preset)), and its PRs come
+without such a table. The comment is updated in place on every push. The job
+summary always has the full table; if the comment would exceed GitHub's size
+limit, it is cut and links to the summary.
+
+```yaml
+name: pixi lock diff
+on:
+  pull_request:
+    paths:
+      - pixi.lock
+      - "**/pixi.lock"
+jobs:
+  diff:
+    uses: ShipSoft/.github/.github/workflows/pixi-lock-diff.yml@main
+    permissions:
+      contents: read
+      pull-requests: write
+```
+
+Inputs: `all-authors` (default `false`). By default only Renovate's PRs get a
+comment; set it to `true` to comment on every PR from the same repository.
+
+### `pixi-lock-update.yml` (deprecated)
+
+Renovate's pixi lock file maintenance replaces this workflow, and it will be
+removed once no repository calls it.
 
 Opens (or updates) a PR that runs `pixi update` and includes a
 human-readable diff. Designed to be called from a `schedule:` trigger.
@@ -649,8 +679,14 @@ root `renovate.json`:
 The preset extends `config:recommended`, enables the pre-commit manager, runs
 at weekends with at most five open PRs, compares pixi conda dependencies with
 conda versioning instead of the manager's pep440 default, leaves the pinned
-`python` interpreter alone (`pixi-lock-update.yml` handles in-series patches),
-and tracks CMake `FetchContent` `GIT_TAG`s that point at GitHub.
+`python` interpreter alone, and tracks CMake `FetchContent` `GIT_TAG`s that
+point at GitHub.
+
+Lock file maintenance is on for the pixi manager only. Every weekend Renovate
+re-solves each `pixi.lock` from scratch (in-series `python` patches included)
+and opens one PR labelled `pixi`. To run it sooner, tick the lock file
+maintenance box on the repository's Dependency Dashboard issue. Add a
+`pixi-lock-diff.yml` caller so those PRs get a per-package diff.
 
 A repository needing an exception adds its own `packageRules` next to the
 `extends`: FairShip disables Eigen updates because acts-ship requires an exact
