@@ -44,78 +44,41 @@ jobs:
           """Diff two pixi.lock files into the JSON `pixi update --json` prints.
 
           Usage: lockdiff.py BEFORE_LOCK AFTER_LOCK [MANIFEST] > diff.json
+
+          MANIFEST must be the workspace that AFTER_LOCK belongs to; pixi reads
+          the lock file next to it to tell explicit from implicit dependencies.
           """
 
           import json
-          import re
+          import subprocess
           import sys
-          import tomllib
           from pathlib import Path
           from urllib.parse import urlparse
 
           import yaml
-
-          DEP_TABLES = {
-              "dependencies",
-              "pypi-dependencies",
-              "host-dependencies",
-              "build-dependencies",
-              "run-dependencies",
-          }
-
 
           # Record kinds in a v7 lock file. conda_source records are packages
           # pixi builds from source; the renderer shows them as conda packages.
           KINDS = ("conda", "conda_source", "pypi")
 
 
-          def target_matches(selector: str, platform: str) -> bool:
-              """Whether a [target.<selector>] table applies to the platform."""
-              if selector == "unix":
-                  return not platform.startswith("win")
-              return selector == platform or platform.startswith(selector + "-")
+          def explicit_names(manifest: Path, env: str, platform: str) -> set[str]:
+              """Names pixi itself reports as declared in the manifest.
 
-
-          def dep_names(node, platform: str) -> set[str]:
-              """Names in the dependency tables of a manifest or feature table."""
-              names: set[str] = set()
-              if not isinstance(node, dict):
-                  return names
-              for key, value in node.items():
-                  if key in DEP_TABLES and isinstance(value, dict):
-                      names.update(value)
-                  elif key == "target" and isinstance(value, dict):
-                      for selector, target in value.items():
-                          if target_matches(selector, platform):
-                              names |= dep_names(target, platform)
-              return names
-
-
-          def explicit_names(manifest: Path, platform: str) -> dict[str, set[str]]:
-              """Map environment -> names its features declare for the platform."""
-              if not manifest.is_file():
-                  return {}
-              data = tomllib.loads(manifest.read_text())
-              default: set[str] = set()
-              if manifest.name == "pyproject.toml":
-                  # PEP 621 dependencies belong to the default feature.
-                  for req in data.get("project", {}).get("dependencies", []):
-                      if match := re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", req):
-                          default.add(match.group(1))
-                  data = data.get("tool", {}).get("pixi", {})
-              default |= dep_names(data, platform)
-              features = {
-                  n: dep_names(f, platform) for n, f in data.get("feature", {}).items()
-              }
-              result = {"default": default}
-              for env_name, spec in data.get("environments", {}).items():
-                  if isinstance(spec, list):
-                      spec = {"features": spec}
-                  names = set() if spec.get("no-default-feature") else set(default)
-                  for feature in spec.get("features", []):
-                      names |= features.get(feature, set())
-                  result[env_name] = names
-              return result
+              `pixi list --frozen --no-install` reads only the manifest and the
+              lock file next to it, so this matches pixi's own rules (targets,
+              features, pyproject tables) without solving or installing.
+              """
+              cmd = [
+                  "pixi", "list", "--frozen", "--no-install", "--json", "--explicit",
+                  "--manifest-path", str(manifest), "-e", env, "--platform", platform,
+              ]
+              proc = subprocess.run(cmd, capture_output=True, text=True)
+              if proc.returncode != 0:
+                  print(f"pixi list failed for {env}/{platform}:\n{proc.stderr}",
+                        file=sys.stderr)
+                  return set()
+              return {pkg["name"] for pkg in json.loads(proc.stdout)}
 
 
           def record_kind(record: dict) -> str:
@@ -165,7 +128,13 @@ jobs:
               for env_name in sorted(before.keys() | after.keys()):
                   b_env, a_env = before.get(env_name, {}), after.get(env_name, {})
                   for platform in sorted(b_env.keys() | a_env.keys()):
-                      explicit = explicit_names(manifest, platform) if manifest else {}
+                      # The manifest is the PR's, so ask only about what the
+                      # PR's lock file still has.
+                      explicit = (
+                          explicit_names(manifest, env_name, platform)
+                          if manifest and manifest.is_file() and platform in a_env
+                          else set()
+                      )
                       b_pkgs, a_pkgs = b_env.get(platform, {}), a_env.get(platform, {})
                       changes = []
                       keys = sorted(b_pkgs.keys() | a_pkgs.keys(), key=lambda k: k[1])
@@ -182,7 +151,7 @@ jobs:
                               "after": a[1] if a else None,
                               "type": kind_type,
                           }
-                          if name in explicit.get(env_name, set()):
+                          if name in explicit:
                               change["explicit"] = True
                           changes.append(change)
                       if changes:
