@@ -47,6 +47,7 @@ jobs:
           """
 
           import json
+          import re
           import sys
           import tomllib
           from pathlib import Path
@@ -63,7 +64,19 @@ jobs:
           }
 
 
-          def dep_names(node) -> set[str]:
+          # Record kinds in a v7 lock file. conda_source records are packages
+          # pixi builds from source; the renderer shows them as conda packages.
+          KINDS = ("conda", "conda_source", "pypi")
+
+
+          def target_matches(selector: str, platform: str) -> bool:
+              """Whether a [target.<selector>] table applies to the platform."""
+              if selector == "unix":
+                  return not platform.startswith("win")
+              return selector == platform or platform.startswith(selector + "-")
+
+
+          def dep_names(node, platform: str) -> set[str]:
               """Names in the dependency tables of a manifest or feature table."""
               names: set[str] = set()
               if not isinstance(node, dict):
@@ -72,20 +85,28 @@ jobs:
                   if key in DEP_TABLES and isinstance(value, dict):
                       names.update(value)
                   elif key == "target" and isinstance(value, dict):
-                      for target in value.values():
-                          names |= dep_names(target)
+                      for selector, target in value.items():
+                          if target_matches(selector, platform):
+                              names |= dep_names(target, platform)
               return names
 
 
-          def explicit_names(manifest: Path) -> dict[str, set[str]]:
-              """Map environment -> names declared by its features."""
+          def explicit_names(manifest: Path, platform: str) -> dict[str, set[str]]:
+              """Map environment -> names its features declare for the platform."""
               if not manifest.is_file():
                   return {}
               data = tomllib.loads(manifest.read_text())
+              default: set[str] = set()
               if manifest.name == "pyproject.toml":
+                  # PEP 621 dependencies belong to the default feature.
+                  for req in data.get("project", {}).get("dependencies", []):
+                      if match := re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", req):
+                          default.add(match.group(1))
                   data = data.get("tool", {}).get("pixi", {})
-              default = dep_names(data)
-              features = {n: dep_names(f) for n, f in data.get("feature", {}).items()}
+              default |= dep_names(data, platform)
+              features = {
+                  n: dep_names(f, platform) for n, f in data.get("feature", {}).items()
+              }
               result = {"default": default}
               for env_name, spec in data.get("environments", {}).items():
                   if isinstance(spec, list):
@@ -97,53 +118,70 @@ jobs:
               return result
 
 
-          def package_name(entry: dict) -> str:
+          def record_kind(record: dict) -> str:
+              return next(kind for kind in KINDS if kind in record)
+
+
+          def package_name(entry: dict, kind: str) -> str:
               if "name" in entry:
                   return entry["name"]
+              if kind == "conda_source":
+                  # Identifier format: "name[hash] @ location".
+                  return entry[kind].split("[", 1)[0].split("@", 1)[0].strip()
               filename = urlparse(entry["conda"]).path.rsplit("/", 1)[-1]
               filename = filename.removesuffix(".conda").removesuffix(".tar.bz2")
               return filename.rsplit("-", 2)[0]
 
 
           def load(path: Path) -> dict:
-              """Map environment -> platform -> (kind, name) -> lock entry."""
-              lock = yaml.safe_load(path.read_text()) if path.is_file() else None
+              """Map environment -> platform -> (type, name) -> (kind, entry)."""
+              # BaseLoader keeps every scalar a string, so an unquoted version
+              # such as 1.10 does not turn into the float 1.1.
+              text = path.read_text() if path.is_file() else ""
+              lock = yaml.load(text, Loader=yaml.BaseLoader)
               if not lock:
                   return {}
-              by_url = {}
+              by_id = {}
               for entry in lock.get("packages", []):
-                  kind = "conda" if "conda" in entry else "pypi"
-                  by_url.setdefault((kind, entry[kind]), entry)
+                  kind = record_kind(entry)
+                  by_id.setdefault((kind, entry[kind]), entry)
               result: dict = {}
               for env_name, env in (lock.get("environments") or {}).items():
                   for platform, refs in (env.get("packages") or {}).items():
                       pkgs = result.setdefault(env_name, {}).setdefault(platform, {})
                       for ref in refs:
-                          kind = "conda" if "conda" in ref else "pypi"
-                          entry = by_url.get((kind, ref[kind]), {kind: ref[kind]})
-                          pkgs[(kind, package_name(entry))] = entry
+                          kind = record_kind(ref)
+                          entry = by_id.get((kind, ref[kind]), {kind: ref[kind]})
+                          kind_type = "pypi" if kind == "pypi" else "conda"
+                          pkgs[(kind_type, package_name(entry, kind))] = (kind, entry)
               return result
 
 
           def main() -> None:
               before = load(Path(sys.argv[1]))
               after = load(Path(sys.argv[2]))
-              explicit = explicit_names(Path(sys.argv[3])) if len(sys.argv) > 3 else {}
+              manifest = Path(sys.argv[3]) if len(sys.argv) > 3 else None
               out: dict = {"version": 1, "environment": {}}
               for env_name in sorted(before.keys() | after.keys()):
                   b_env, a_env = before.get(env_name, {}), after.get(env_name, {})
                   for platform in sorted(b_env.keys() | a_env.keys()):
+                      explicit = explicit_names(manifest, platform) if manifest else {}
                       b_pkgs, a_pkgs = b_env.get(platform, {}), a_env.get(platform, {})
                       changes = []
                       keys = sorted(b_pkgs.keys() | a_pkgs.keys(), key=lambda k: k[1])
-                      for kind, name in keys:
-                          b = b_pkgs.get((kind, name))
-                          a = a_pkgs.get((kind, name))
-                          # The same URL is the same artefact. Like pixi, ignore
-                          # metadata-only changes such as repodata patches.
-                          if b and a and b[kind] == a[kind]:
+                      for kind_type, name in keys:
+                          b = b_pkgs.get((kind_type, name))
+                          a = a_pkgs.get((kind_type, name))
+                          # The same identifier is the same artefact. Like pixi,
+                          # ignore metadata-only changes such as repodata patches.
+                          if b and a and b[0] == a[0] and b[1][b[0]] == a[1][a[0]]:
                               continue
-                          change = {"name": name, "before": b, "after": a, "type": kind}
+                          change = {
+                              "name": name,
+                              "before": b[1] if b else None,
+                              "after": a[1] if a else None,
+                              "type": kind_type,
+                          }
                           if name in explicit.get(env_name, set()):
                               change["explicit"] = True
                           changes.append(change)
