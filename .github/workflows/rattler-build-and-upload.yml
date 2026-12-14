@@ -135,7 +135,12 @@ jobs:
             target=(--recipe-dir "$INPUT_RECIPE_DIR")
           fi
 
-          pixi run rattler-build build "${target[@]}" "${channel_args[@]}" "${variant_args[@]}" "${skip_args[@]}"
+          # ${a[@]+"${a[@]}"} instead of "${a[@]}": the macOS runners' bash 3.2
+          # treats an empty array as unbound under set -u.
+          pixi run rattler-build build "${target[@]}" \
+            ${channel_args[@]+"${channel_args[@]}"} \
+            ${variant_args[@]+"${variant_args[@]}"} \
+            ${skip_args[@]+"${skip_args[@]}"}
 
       - name: Collect packages to publish
         if: always()
@@ -147,7 +152,7 @@ jobs:
           if [ "$KEEP_NOARCH" = "true" ]; then
             files+=(output/noarch/*.conda)
           fi
-          for f in "${files[@]}"; do
+          for f in ${files[@]+"${files[@]}"}; do
             subdir=$(basename "$(dirname "$f")")
             mkdir -p "publish/$subdir"
             cp "$f" "publish/$subdir/"
@@ -181,7 +186,7 @@ jobs:
           uploaded=0
           for pkg in publish/*/*.conda; do
             pixi run rattler-build upload prefix \
-              "${auth_args[@]}" \
+              ${auth_args[@]+"${auth_args[@]}"} \
               -c "$CHANNEL" \
               --skip-existing "$pkg"
             uploaded=$((uploaded + 1))
