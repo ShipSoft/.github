@@ -39,40 +39,6 @@ jobs:
 Inputs: `all-authors` (default `false`). By default only Renovate's PRs get a
 comment; set it to `true` to comment on every PR from the same repository.
 
-### `pixi-lock-update.yml` (deprecated)
-
-Renovate's pixi lock file maintenance replaces this workflow, and it will be
-removed once no repository calls it.
-
-Opens (or updates) a PR that runs `pixi update` and includes a
-human-readable diff. Designed to be called from a `schedule:` trigger.
-
-```yaml
-name: Update lock files
-on:
-  workflow_dispatch:
-  schedule:
-    - cron: 0 5 1 * *
-jobs:
-  update:
-    uses: ShipSoft/.github/.github/workflows/pixi-lock-update.yml@main
-    with:
-      base: main         # or master
-    secrets:
-      app-private-key: ${{ secrets.APP_PRIVATE_KEY }}
-```
-
-Inputs: `base` (required), `add-paths`, `pr-branch`, `pr-label`.
-Secrets: `app-private-key` (optional, see below).
-
-Pass `app-private-key` so the PR is opened by the ship's mate GitHub App.
-GitHub doesn't start workflows for PRs opened with `GITHUB_TOKEN`, so without
-the key CI never runs on the PR until someone pushes to it or starts it by
-hand. The app's client ID comes from the org variable `APP_CLIENT_ID`; only the
-private key has to be passed, because a reusable workflow can't read the
-caller's secrets otherwise. Without the key the workflow falls back to
-`GITHUB_TOKEN`. `config-sync.yml` works the same way.
-
 ### `pixi-cmake-build.yml`
 
 Runs a sequence of pixi tasks with `--locked`. Use for CMake-based
@@ -472,8 +438,7 @@ Inputs: `cliff-config` (default `cliff.toml`).
 
 Opens (or updates) a PR that copies canonical configuration files from this
 repository's [`sync/`](sync) directory into the caller repo, keeping shared
-configs from drifting. Designed to be called from a `schedule:` trigger, like
-`pixi-lock-update.yml`.
+configs from drifting. Designed to be called from a `schedule:` trigger.
 
 ```yaml
 name: Update shared configs
@@ -493,8 +458,13 @@ jobs:
       app-private-key: ${{ secrets.APP_PRIVATE_KEY }}
 ```
 
-As with `pixi-lock-update.yml`, `app-private-key` makes ship's mate open the PR
-so that CI runs on it.
+Pass `app-private-key` so the PR is opened by the ship's mate GitHub App.
+GitHub doesn't start workflows for PRs opened with `GITHUB_TOKEN`, so without
+the key CI never runs on the PR until someone pushes to it or starts it by
+hand. The app's client ID comes from the org variable `APP_CLIENT_ID`; only the
+private key has to be passed, because a reusable workflow can't read the
+caller's secrets otherwise. Without the key the workflow falls back to
+`GITHUB_TOKEN`.
 
 Like `prek.yml`, the workflow requests no permissions itself: the caller job
 must grant `contents: write` (to push the branch) and `pull-requests: write`
