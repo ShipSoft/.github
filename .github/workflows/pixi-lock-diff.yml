@@ -1,8 +1,7 @@
 name: Pixi lock diff (reusable)
 
 # Comments a per-package table of the pixi.lock changes on a pull request.
-# Renovate's lock file maintenance PRs carry no such table; this restores the
-# one pixi-lock-update.yml used to put in its PR body.
+# Renovate's lock file maintenance PRs carry no such table.
 
 on:
   workflow_call:
