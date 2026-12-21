@@ -84,9 +84,8 @@ jobs:
             *) echo "::error::Unsupported platform '$PLATFORM'"; exit 1 ;;
           esac
 
-      - uses: prefix-dev/setup-pixi@v0.11.4
-        with:
-          locked: true  # fails the job if pixi.lock is dirty
+      # Installs with --locked, so this fails if pixi.lock is out of date.
+      - uses: ShipSoft/.github/actions/setup-pixi@main
 
       - name: Cache rattler-build package downloads
         uses: actions/cache@v6

@@ -578,6 +578,28 @@ Inputs: `mode` (required, `store` or `compare`), `reference-branch`
 `metrics-*`), `notes-ref-prefix` (default `ci/physics-metrics`),
 `comment-on-pr` (default `true`).
 
+### pixi actions
+
+Downloads from the conda channels sometimes break off ("error reading a body
+from connection"), which fails the job. The reusable workflows above install
+their environments with [`setup-pixi`](actions/setup-pixi/action.yml), which
+runs `prefix-dev/setup-pixi` and then tries a failed installation up to five
+more times. Jobs that set pixi up themselves can use it too:
+
+```yaml
+      - uses: ShipSoft/.github/actions/setup-pixi@main
+        with:
+          environments: lint     # separated by spaces, `default` if left out
+```
+
+It also takes `cache` and `manifest-path`. The lock file always has to be up to
+date. Only network errors are tried again: an outdated lock file, or one naming
+a package that is no longer on the channel, still fails the job.
+
+[`pixi-install`](actions/pixi-install/action.yml) is the installation on its
+own, for jobs that change `pixi.toml` or `pixi.lock` first, as
+`pixi-main-deps.yml` does.
+
 ## Namespace convention
 
 `SHiP` is the single top-level C++ namespace across the ShipSoft repositories,

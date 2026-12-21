@@ -1,0 +1,39 @@
+name: Set up pixi
+description: >-
+  Set up pixi with prefix-dev/setup-pixi and install locked environments, trying
+  again if a download fails.
+
+# setup-pixi installs only once, so one dropped connection fails the job. It
+# can't simply be called again: it won't download pixi over the copy that is
+# already there. So if it fails, install with that copy. A failure for another
+# reason shows up again there and still fails the job.
+
+inputs:
+  environments:
+    description: Environments to install, separated by spaces
+    default: default
+  cache:
+    description: Cache the environments between runs
+    default: 'true'
+  manifest-path:
+    description: Path to pixi.toml, if it is not in the current directory
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - id: setup
+      continue-on-error: true
+      uses: prefix-dev/setup-pixi@v0.11.4
+      with:
+        environments: ${{ inputs.environments }}
+        locked: true
+        cache: ${{ inputs.cache }}
+        manifest-path: ${{ inputs.manifest-path }}
+    - name: Try the installation again
+      if: steps.setup.outcome == 'failure'
+      shell: bash
+      env:
+        ENVIRONMENTS: ${{ inputs.environments }}
+        MANIFEST: ${{ inputs.manifest-path }}
+      run: '"$GITHUB_ACTION_PATH/../pixi-install/install.sh"'

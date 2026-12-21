@@ -1,0 +1,20 @@
+version: 7
+platforms:
+- name: linux-64
+  virtual-packages:
+  - __unix=0
+  - __linux=4.18
+  - __glibc=2.28
+  - __archspec=0=x86_64
+environments:
+  default:
+    channels:
+    - url: http://127.0.0.1:8799/channel/
+    packages:
+      linux-64:
+      - conda: http://127.0.0.1:8799/channel/noarch/flaky-1.0-0.tar.bz2
+packages:
+- conda: http://127.0.0.1:8799/channel/noarch/flaky-1.0-0.tar.bz2
+  sha256: 167c0f714ac93505751a0eec6f598cc326bc50d98695e94b7847461bf1ae5c54
+  md5: d8b034d30f072c2a065b75ef66a1bc61
+  size: 643815

@@ -161,6 +161,9 @@ jobs:
                 '.[] | select((.source // "") | startswith($ch))
                  | "| \(.name) | \(.version) | `\(.build)` |"'
           } >> "$GITHUB_STEP_SUMMARY"
+      - uses: ShipSoft/.github/actions/pixi-install@main
+        with:
+          environments: ${{ inputs.environment }}
       - uses: hendrikmuhs/ccache-action@v1
         if: inputs.ccache
         with:

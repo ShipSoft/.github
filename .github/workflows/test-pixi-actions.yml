@@ -1,0 +1,58 @@
+name: test pixi actions
+
+# Not reusable: this tests actions/setup-pixi and actions/pixi-install against a
+# channel whose downloads break off.
+
+on:
+  pull_request:
+    paths:
+      - actions/setup-pixi/**
+      - actions/pixi-install/**
+      - tests/pixi-install/**
+      - .github/workflows/test-pixi-actions.yml
+  push:
+    branches: [main]
+    paths:
+      - actions/setup-pixi/**
+      - actions/pixi-install/**
+      - tests/pixi-install/**
+      - .github/workflows/test-pixi-actions.yml
+
+permissions:
+  contents: read
+
+jobs:
+  install-script:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: prefix-dev/setup-pixi@v0.11.4
+        with:
+          run-install: false
+      - run: tests/pixi-install/test.sh
+
+  # Three broken downloads are enough to fail setup-pixi, whether or not its pixi
+  # tries a download again itself. The action has to install the environment
+  # anyway.
+  setup-pixi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Start a channel whose first downloads break off
+        run: |
+          python3 tests/pixi-install/flaky_channel.py 8799 flaky 3 > server.log 2>&1 &
+          timeout 10 sh -c 'until grep -q serving server.log; do sleep 0.1; done'
+          cp tests/pixi-install/pixi.lock flaky/pixi.lock
+      - uses: ./actions/setup-pixi
+        with:
+          manifest-path: flaky/pixi.toml
+          cache: false
+      - name: Check that the environment is there and pixi can be used
+        run: |
+          test -f flaky/.pixi/envs/default/share/flaky
+          test "$(grep -c 'breaking off' server.log)" -eq 3
+          pixi run --locked --manifest-path flaky/pixi.toml true

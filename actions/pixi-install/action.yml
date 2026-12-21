@@ -1,0 +1,23 @@
+name: Install pixi environments
+description: >-
+  Install locked pixi environments, trying again if a download fails. For
+  workflows that change the manifest or lock file after setting pixi up; the
+  others can use the setup-pixi action next to this one.
+
+inputs:
+  environments:
+    description: Environments to install, separated by spaces
+    default: default
+  manifest-path:
+    description: Path to pixi.toml, if it is not in the current directory
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Install the pixi environments
+      shell: bash
+      env:
+        ENVIRONMENTS: ${{ inputs.environments }}
+        MANIFEST: ${{ inputs.manifest-path }}
+      run: '"$GITHUB_ACTION_PATH/install.sh"'

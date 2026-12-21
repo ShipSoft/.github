@@ -57,7 +57,7 @@ jobs:
         with:
           lfs: ${{ inputs.lfs }}
           persist-credentials: false
-      - uses: prefix-dev/setup-pixi@v0.11.4
+      - uses: ShipSoft/.github/actions/setup-pixi@main
         with:
           cache: ${{ inputs.cache }}
       - uses: hendrikmuhs/ccache-action@v1
