@@ -1,0 +1,69 @@
+name: Check jobs
+description: >-
+  Fail the calling aggregator job (`All checks passed`, `Lint passed`) if any
+  job it gates on failed, was cancelled or timed out. Skipped jobs pass.
+
+# Why not just `needs.*.result`: a job in a reusable workflow that never gets a
+# runner ("The job was not acquired by Runner of type hosted") ends up
+# cancelled, yet the calling job's result is neither `failure` nor
+# `cancelled`, so a check on `needs` alone lets the gate pass without that job
+# having run. The Actions API reports the inner job's own conclusion, under the
+# name "<calling job> / <job>", so this also checks the jobs of this run whose
+# name starts with one of the needed job ids. Jobs outside `needs` (advisory
+# ones such as FairShip's static analysis) stay out of it. A calling job with
+# its own `name:` doesn't match its id, and only its `needs` result counts.
+#
+# The calling job needs `permissions: actions: read` to list the run's jobs.
+
+inputs:
+  needs:
+    description: '`${{ toJSON(needs) }}` of the calling job'
+    required: true
+  token:
+    description: Token used to list the run's jobs
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check status of all jobs
+      shell: bash
+      env:
+        NEEDS: ${{ inputs.needs }}
+        GH_TOKEN: ${{ inputs.token }}
+        REPO: ${{ github.repository }}
+        RUN_ID: ${{ github.run_id }}
+        RUN_ATTEMPT: ${{ github.run_attempt }}
+      run: |
+        set -euo pipefail
+        bad=()
+
+        # Jobs this one needs whose result already says so.
+        while IFS= read -r line; do
+          [ -n "$line" ] && bad+=("$line")
+        done < <(jq -r 'to_entries[]
+          | select(.value.result == "failure" or .value.result == "cancelled")
+          | "\(.key): \(.value.result)"' <<< "$NEEDS")
+
+        # The jobs inside the reusable workflows this one needs, as the API
+        # names them: "<needed job id> / <job name>".
+        # Fetched into a variable first, so that a failed call (say, a missing
+        # actions: read permission) fails this step instead of passing it.
+        prefixes=$(jq -c '[keys[] | . + " / "]' <<< "$NEEDS")
+        failed_jobs=$(gh api --paginate \
+          "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs" \
+          --jq '.jobs[]
+            | select(.conclusion == "failure" or .conclusion == "cancelled"
+                     or .conclusion == "timed_out" or .conclusion == "startup_failure")
+            | .name + ": " + .conclusion')
+        while IFS= read -r line; do
+          [ -n "$line" ] && bad+=("$line")
+        done < <(jq -R -r --argjson p "$prefixes" \
+          '. as $l | select(any($p[]; . as $x | $l | startswith($x)))' <<< "$failed_jobs")
+
+        if [ "${#bad[@]}" -gt 0 ]; then
+          echo "One or more jobs failed, were cancelled or did not run:"
+          printf '  %s\n' "${bad[@]}"
+          exit 1
+        fi
+        echo "All jobs passed or were skipped."

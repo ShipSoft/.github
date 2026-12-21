@@ -743,14 +743,21 @@ the lint workflow:
     if: always()
     runs-on: ubuntu-latest
     needs: [build, test]     # every other job in this workflow
+    permissions:
+      actions: read          # check-jobs lists the run's jobs
     steps:
-      - name: Check status of all jobs
-        run: |
-          if [[ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
-            echo "One or more jobs failed or were cancelled"
-            exit 1
-          fi
+      - uses: ShipSoft/.github/actions/check-jobs@main
+        with:
+          needs: ${{ toJSON(needs) }}
 ```
+
+[`check-jobs`](actions/check-jobs/action.yml) fails if a needed job failed or
+was cancelled, as a check on `needs.*.result` would. It also looks up the jobs
+inside the reusable workflows this job needs. A job there that never got a
+runner ("The job was not acquired by Runner of type hosted", which happens to
+macOS arm64 jobs when capacity is short) is cancelled, but its caller's result
+is neither `failure` nor `cancelled`, so `needs` alone let the gate pass without
+that job having run.
 
 A skipped job counts as a pass, which matters: `commit-check.yml` only runs on
 `pull_request` events, so it is skipped inside a merge group. Commit messages
