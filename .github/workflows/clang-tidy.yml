@@ -120,14 +120,16 @@ jobs:
         id: scope
         if: github.event_name == 'pull_request'
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PATHSPECS: ${{ inputs.pathspecs }}
         run: |
           set -euo pipefail
           mapfile -t specs < <(printf '%s\n' "$PATHSPECS" | sed '/^[[:space:]]*$/d')
           # --unified=0 so the hunk headers name exactly the added and changed
           # lines, which is what scope.py turns into a -line-filter.
-          git diff --unified=0 --diff-filter=d "$BASE_SHA" HEAD -- "${specs[@]}" > patch.diff
+          # HEAD is the merge of the pull request into its base branch, so its
+          # first parent is the base this run really uses. base.sha in the event
+          # can be older, and would add changes from the base branch to the diff.
+          git diff --unified=0 --diff-filter=d HEAD^1 HEAD -- "${specs[@]}" > patch.diff
           if [ -s patch.diff ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
