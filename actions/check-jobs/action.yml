@@ -8,16 +8,20 @@ description: >-
 # cancelled, yet the calling job's result is neither `failure` nor
 # `cancelled`, so a check on `needs` alone lets the gate pass without that job
 # having run. The Actions API reports the inner job's own conclusion, under the
-# name "<calling job> / <job>", so this also checks the jobs of this run whose
-# name starts with one of the needed job ids. Jobs outside `needs` (advisory
-# ones such as FairShip's static analysis) stay out of it. A calling job with
-# its own `name:` doesn't match its id, and only its `needs` result counts.
+# name "<calling job> / <job>" ("<calling job> (<matrix values>) / <job>" for a
+# matrix), so this also checks the jobs of this run whose name starts with one
+# of the needed job ids. Jobs outside `needs` (advisory ones such as FairShip's
+# static analysis) stay out of it, as long as they aren't themselves named
+# "<needed job id> / ...": the API can't tell those from inner jobs. A calling
+# job with its own `name:` doesn't match its id, and only its `needs` result
+# counts.
 #
 # The calling job needs `permissions: actions: read` to list the run's jobs.
 
 inputs:
   needs:
-    description: '`${{ toJSON(needs) }}` of the calling job'
+    # No expression syntax here: the runner evaluates it in descriptions too.
+    description: The calling job's needs context, passed through toJSON
     required: true
   token:
     description: Token used to list the run's jobs
@@ -46,10 +50,11 @@ runs:
           | "\(.key): \(.value.result)"' <<< "$NEEDS")
 
         # The jobs inside the reusable workflows this one needs, as the API
-        # names them: "<needed job id> / <job name>".
+        # names them: "<needed job id> / <job name>", with the matrix values in
+        # brackets after the id if the calling job has a matrix.
         # Fetched into a variable first, so that a failed call (say, a missing
         # actions: read permission) fails this step instead of passing it.
-        prefixes=$(jq -c '[keys[] | . + " / "]' <<< "$NEEDS")
+        ids=$(jq -c 'keys' <<< "$NEEDS")
         failed_jobs=$(gh api --paginate \
           "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs" \
           --jq '.jobs[]
@@ -58,8 +63,9 @@ runs:
             | .name + ": " + .conclusion')
         while IFS= read -r line; do
           [ -n "$line" ] && bad+=("$line")
-        done < <(jq -R -r --argjson p "$prefixes" \
-          '. as $l | select(any($p[]; . as $x | $l | startswith($x)))' <<< "$failed_jobs")
+        done < <(jq -R -r --argjson ids "$ids" \
+          '. as $l | select(any($ids[]; . as $id
+            | $l | test("^" + $id + "( \\(.*\\))? / ")))' <<< "$failed_jobs")
 
         if [ "${#bad[@]}" -gt 0 ]; then
           echo "One or more jobs failed, were cancelled or did not run:"
