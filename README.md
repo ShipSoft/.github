@@ -757,7 +757,8 @@ inside the reusable workflows this job needs. A job there that never got a
 runner ("The job was not acquired by Runner of type hosted", which happens to
 macOS arm64 jobs when capacity is short) is cancelled, but its caller's result
 is neither `failure` nor `cancelled`, so `needs` alone let the gate pass without
-that job having run.
+that job having run. Jobs outside `needs` don't count, but don't name one
+`<needed job id> / ...`: it would look like a job inside a reusable workflow.
 
 A skipped job counts as a pass, which matters: `commit-check.yml` only runs on
 `pull_request` events, so it is skipped inside a merge group. Commit messages
