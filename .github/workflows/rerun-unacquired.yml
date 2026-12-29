@@ -1,0 +1,106 @@
+name: Re-run jobs that never got a runner (reusable)
+
+# GitHub's hosted macOS arm64 runners often run short of capacity. A job that
+# waits too long ends up cancelled with the annotation "The job was not
+# acquired by Runner of type hosted even after multiple attempts", and the run
+# fails without anything in it having gone wrong. Call this from a
+# `workflow_run: completed` workflow: if the completed run has such a job, it
+# waits a little and re-runs the run's failed jobs.
+#
+# Only jobs with that annotation trigger a re-run, so build failures and
+# cancellations by a concurrency group are left alone. A run is not re-run
+# - once it has had `max-attempts` attempts (each attempt completes, which
+#   triggers the caller again),
+# - if it ran for a merge queue: the queue has already dropped the entry, and
+#   re-running the run does not put it back,
+# - if a newer run of the same workflow exists for the same branch and event:
+#   re-running the old one would cancel the newer one through its concurrency
+#   group, or upload an older build.
+#
+# The caller needs `permissions: actions: write` (to re-run) and
+# `checks: read` (to read the annotations). Nothing is checked out, so this
+# is safe for the runs of fork pull requests too.
+
+on:
+  workflow_call:
+    inputs:
+      max-attempts:
+        description: Re-run only while the run has had fewer attempts than this
+        type: number
+        default: 3
+      delay-seconds:
+        description: >-
+          Seconds to wait before re-running, so that the runner shortage has
+          a chance to pass
+        type: number
+        default: 300
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  rerun:
+    if: >-
+      contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion)
+      && github.event.workflow_run.event != 'merge_group'
+      && github.event.workflow_run.run_attempt < inputs.max-attempts
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Re-run jobs that were not acquired by a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          DELAY: ${{ inputs.delay-seconds }}
+        run: |
+          set -euo pipefail
+
+          # Leave the run alone if a newer one has superseded it.
+          latest=$(gh api -X GET "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs" \
+            -f branch="$HEAD_BRANCH" -f event="$EVENT" -F per_page=1 \
+            --jq '.workflow_runs[0].id')
+          if [ "$latest" != "$RUN_ID" ]; then
+            echo "Run $RUN_ID is superseded by run $latest; not re-running it."
+            exit 0
+          fi
+
+          # Jobs that never got a runner have no runner name.
+          candidates=$(gh api --paginate \
+            "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs" \
+            --jq '.jobs[]
+              | select((.conclusion == "cancelled" or .conclusion == "failure")
+                       and ((.runner_name // "") == ""))
+              | "\(.id)\t\(.name)"')
+          unacquired=()
+          while IFS=$'\t' read -r id name; do
+            [ -n "$id" ] || continue
+            if gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message' \
+                | grep -q 'was not acquired by Runner'; then
+              unacquired+=("$name")
+            fi
+          done <<< "$candidates"
+
+          if [ "${#unacquired[@]}" -eq 0 ]; then
+            echo "No job of run $RUN_ID failed for want of a runner; not re-running it."
+            exit 0
+          fi
+          echo "Jobs of run $RUN_ID (attempt $RUN_ATTEMPT) that never got a runner:"
+          printf '  %s\n' "${unacquired[@]}"
+
+          if [ "${DRY_RUN:-}" = 1 ]; then
+            echo "Dry run: would re-run the failed jobs of run $RUN_ID."
+            exit 0
+          fi
+          sleep "$DELAY"
+          gh run rerun "$RUN_ID" --failed --repo "$REPO"
+          {
+            echo "Re-ran the failed jobs of run $RUN_ID (attempt $RUN_ATTEMPT), which had"
+            echo "jobs that were not acquired by a runner:"
+            printf -- '- %s\n' "${unacquired[@]}"
+          } >> "$GITHUB_STEP_SUMMARY"

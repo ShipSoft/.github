@@ -578,6 +578,41 @@ Inputs: `mode` (required, `store` or `compare`), `reference-branch`
 `metrics-*`), `notes-ref-prefix` (default `ci/physics-metrics`),
 `comment-on-pr` (default `true`).
 
+### `rerun-unacquired.yml`
+
+Re-runs the failed jobs of a run in which a job never got a runner. GitHub's
+hosted macOS arm64 runners are often short of capacity, and a job that waits
+too long is cancelled with the annotation "The job was not acquired by Runner
+of type hosted even after multiple attempts". Nothing in the run went wrong,
+but the gate job fails and the PR goes red.
+
+Call it from a workflow triggered when the workflows with macOS jobs complete:
+
+```yaml
+name: Re-run jobs that never got a runner
+on:
+  workflow_run:
+    workflows: [Build and test]  # the `name:` of each workflow to watch
+    types: [completed]
+jobs:
+  rerun:
+    uses: ShipSoft/.github/.github/workflows/rerun-unacquired.yml@main
+    permissions:
+      actions: write  # re-run the run
+      checks: read    # read the jobs' annotations
+```
+
+It waits `delay-seconds` and then re-runs the run's failed jobs, if one of
+them has that annotation. Build failures and cancellations by a concurrency
+group alone do not trigger a re-run. Runs for a merge queue are not re-run,
+since the queue has already dropped the entry (add the PR to the queue
+again), nor are runs that a newer run of the same workflow, branch and event
+has superseded. Each attempt that completes triggers the caller again, so
+`max-attempts` caps the retries. `workflow_run` only fires from the default
+branch, so the caller takes effect once it is merged.
+
+Inputs: `max-attempts` (default `3`), `delay-seconds` (default `300`).
+
 ## Namespace convention
 
 `SHiP` is the single top-level C++ namespace across the ShipSoft repositories,
