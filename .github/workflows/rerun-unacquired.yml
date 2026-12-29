@@ -31,7 +31,7 @@ on:
       delay-seconds:
         description: >-
           Seconds to wait before re-running, so that the runner shortage has
-          a chance to pass
+          a chance to pass; at most 1500, to stay within the job's timeout
         type: number
         default: 300
 
@@ -46,6 +46,8 @@ jobs:
       && github.event.workflow_run.event != 'merge_group'
       && github.event.workflow_run.run_attempt < inputs.max-attempts
     runs-on: ubuntu-latest
+    # Expressions can't do arithmetic, so this can't follow delay-seconds,
+    # which is capped instead.
     timeout-minutes: 30
     steps:
       - name: Re-run jobs that were not acquired by a runner
@@ -56,19 +58,35 @@ jobs:
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
           EVENT: ${{ github.event.workflow_run.event }}
           DELAY: ${{ inputs.delay-seconds }}
+          MAX_ATTEMPTS: ${{ inputs.max-attempts }}
         run: |
           set -euo pipefail
 
-          # Leave the run alone if a newer one has superseded it.
-          latest=$(gh api -X GET "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs" \
-            -f branch="$HEAD_BRANCH" -f event="$EVENT" -F per_page=1 \
-            --jq '.workflow_runs[0].id')
-          if [ "$latest" != "$RUN_ID" ]; then
-            echo "Run $RUN_ID is superseded by run $latest; not re-running it."
-            exit 0
+          if [ "$DELAY" -gt 1500 ]; then
+            echo "::error::delay-seconds is $DELAY; at most 1500 fits in the job's timeout."
+            exit 1
           fi
+
+          # Exit if a newer run of the same workflow, branch, event and head
+          # repository has superseded this one. Forks can share branch names,
+          # hence the repository. Only the 100 newest runs are looked at; if
+          # none of them matches, the run counts as not superseded.
+          check_superseded() {
+            local latest
+            latest=$(gh api -X GET "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs" \
+              -f branch="$HEAD_BRANCH" -f event="$EVENT" -F per_page=100 \
+              --jq "[.workflow_runs[]
+                     | select(.head_repository.full_name == \"$HEAD_REPO\")][0].id
+                    // empty")
+            if [ -n "$latest" ] && [ "$latest" != "$RUN_ID" ]; then
+              echo "Run $RUN_ID is superseded by run $latest; not re-running it."
+              exit 0
+            fi
+          }
+          check_superseded
 
           # Jobs that never got a runner have no runner name.
           candidates=$(gh api --paginate \
@@ -80,8 +98,10 @@ jobs:
           unacquired=()
           while IFS=$'\t' read -r id name; do
             [ -n "$id" ] || continue
-            if gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message' \
-                | grep -q 'was not acquired by Runner'; then
+            # Fetched first, so that a failed request fails the step instead
+            # of looking like a job without the annotation.
+            messages=$(gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message')
+            if grep -q 'was not acquired by Runner' <<< "$messages"; then
               unacquired+=("$name")
             fi
           done <<< "$candidates"
@@ -98,6 +118,21 @@ jobs:
             exit 0
           fi
           sleep "$DELAY"
+
+          # The run may have changed while we waited: a newer run may have
+          # started, or someone may have re-run this one.
+          check_superseded
+          read -r status attempt < <(gh api "repos/$REPO/actions/runs/$RUN_ID" \
+            --jq '"\(.status) \(.run_attempt)"')
+          if [ "$status" != completed ] || [ "$attempt" != "$RUN_ATTEMPT" ]; then
+            echo "Run $RUN_ID is now at attempt $attempt ($status); not re-running it."
+            exit 0
+          fi
+          if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+            echo "Run $RUN_ID has had $attempt attempts; not re-running it."
+            exit 0
+          fi
+
           gh run rerun "$RUN_ID" --failed --repo "$REPO"
           {
             echo "Re-ran the failed jobs of run $RUN_ID (attempt $RUN_ATTEMPT), which had"
