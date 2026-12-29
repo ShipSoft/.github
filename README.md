@@ -609,9 +609,11 @@ since the queue has already dropped the entry (add the PR to the queue
 again), nor are runs that a newer run of the same workflow, branch and event
 has superseded. Each attempt that completes triggers the caller again, so
 `max-attempts` caps the retries. `workflow_run` only fires from the default
-branch, so the caller takes effect once it is merged.
+branch, so the caller takes effect once it is merged. After the delay it checks
+again that the run is not superseded and has not been re-run meanwhile.
 
-Inputs: `max-attempts` (default `3`), `delay-seconds` (default `300`).
+Inputs: `max-attempts` (default `3`), `delay-seconds` (default `300`, at most
+`1500` to stay within the job's timeout).
 
 ## Namespace convention
 
